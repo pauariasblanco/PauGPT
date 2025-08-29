@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PauGPT — Chat de fútbol (con citas)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <meta name="description" content="PauGPT: chat minimalista que responde sobre fútbol mundial con citas automáticas y enlaces verificables a Wikipedia." />
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'><text y='1em' font-size='96'>⚽️</text></svg>"> 
+  <style>
+    :root{color-scheme: light dark}
+    .scrollbar-thin::-webkit-scrollbar{height:8px;width:8px}
+    .scrollbar-thin::-webkit-scrollbar-thumb{background:#0003;border-radius:9999px}
+    .msg a{ text-decoration: underline; }
+  </style>
+</head>
+<body class="min-h-screen bg-neutral-100 text-neutral-900 dark:bg-neutral-950 dark:text-neutral-100">
+  <div class="max-w-4xl mx-auto p-4 sm:p-6">
+    <!-- Header -->
+    <header class="flex items-center gap-3 mb-4">
+      <div class="h-10 w-10 rounded-2xl bg-neutral-200 dark:bg-neutral-800 grid place-items-center text-xl">⚽️</div>
+      <div>
+        <h1 class="text-2xl font-semibold leading-tight">PauGPT</h1>
+        <p class="text-sm text-neutral-500 dark:text-neutral-400">Chat de fútbol mundial con respuestas citadas (fuentes visibles).</p>
+      </div>
+      <div class="ml-auto flex items-center gap-2 text-xs">
+        <button id="clearBtn" class="px-3 py-1 rounded-xl bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300/70 dark:hover:bg-neutral-700/70">Limpiar chat</button>
+        <a target="_blank" href="https://www.mediawiki.org/wiki/API:Search" class="px-3 py-1 rounded-xl bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300/70 dark:hover:bg-neutral-700/70">¿Cómo se obtienen los datos?</a>
+      </div>
+    </header>
+
+    <!-- Chat container -->
+    <main id="chat" class="bg-white dark:bg-neutral-900 rounded-2xl shadow-sm ring-1 ring-black/5 dark:ring-white/10 p-4 sm:p-6 space-y-6 h-[65vh] overflow-y-auto scrollbar-thin">
+      <div class="msg flex gap-3">
+        <div class="shrink-0 h-9 w-9 grid place-items-center rounded-xl bg-neutral-100 dark:bg-neutral-800">🤖</div>
+        <div class="max-w-[85%] bg-neutral-100 dark:bg-neutral-800 rounded-2xl p-3">
+          <p class="leading-relaxed">
+            ¡Hola! Soy <strong>PauGPT</strong>. Pregúntame sobre fútbol (equipos, jugadores, mundiales, reglas, historia). 
+            Te responderé con un resumen breve y <em>enlaces para verificar</em> la información.
+          </p>
+          <div class="mt-2 grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm">
+            <button class="suggestion">¿Quién ganó el Mundial 2010?</button>
+            <button class="suggestion">Palmarés de la Champions del Real Madrid</button>
+            <button class="suggestion">Biografía corta de Lionel Messi</button>
+            <button class="suggestion">Reglas básicas del fuera de juego</button>
+          </div>
+        </div>
+      </div>
+    </main>
+
+    <!-- Input -->
+    <form id="composer" class="mt-4 flex items-end gap-3">
+      <textarea id="input" rows="1" placeholder="Escribe tu pregunta sobre fútbol..." class="flex-1 resize-none rounded-2xl bg-white dark:bg-neutral-900 ring-1 ring-black/5 dark:ring-white/10 p-3 focus:outline-none focus:ring-2 focus:ring-emerald-500/60" required></textarea>
+      <button class="rounded-2xl px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white shadow-sm">Enviar</button>
+    </form>
+
+    <p class="mt-3 text-xs text-neutral-500 dark:text-neutral-400">
+      Notas: este prototipo consulta automáticamente Wikipedia/Wikidata (con CORS abierto) y muestra <strong>citas y fecha de consulta</strong>. Para “partidos en vivo” o datos cerrados necesitarías integrar una API de resultados oficial.
+    </p>
+  </div>
+
+  <script>
+    // --- Utilidades UI ---
+    const chat = document.getElementById('chat');
+    const input = document.getElementById('input');
+    const form = document.getElementById('composer');
+    const clearBtn = document.getElementById('clearBtn');
+
+    const saveHistory = () => localStorage.setItem('paugpt_history', chat.innerHTML);
+    const loadHistory = () => { const h = localStorage.getItem('paugpt_history'); if(h) chat.innerHTML = h; };
+
+    // Ajuste de altura del textarea
+    input.addEventListener('input', () => { input.style.height = 'auto'; input.style.height = Math.min(input.scrollHeight, 180) + 'px'; });
+
+    // Sugerencias
+    chat.addEventListener('click', (e)=>{ if(e.target.classList.contains('suggestion')) { input.value = e.target.textContent; form.requestSubmit(); }});
+
+    // Limpiar chat
+    clearBtn.addEventListener('click', ()=>{ if(confirm('¿Borrar conversación?')){ localStorage.removeItem('paugpt_history'); location.reload(); }});
+
+    // Carga previa
+    loadHistory();
+
+    // --- Lógica "PauGPT" ---
+    async function searchWikipedia(query){
+      const url = new URL('https://es.wikipedia.org/w/api.php');
+      url.search = new URLSearchParams({
+        action: 'query', list: 'search', srsearch: query + ' fútbol', srlimit: 5, format: 'json', origin: '*'
+      }).toString();
+      const r = await fetch(url);
+      if(!r.ok) throw new Error('Error al buscar en Wikipedia');
+      return r.json();
+    }
+
+    async function getPageExtract(pageid){
+      const url = new URL('https://es.wikipedia.org/w/api.php');
+      url.search = new URLSearchParams({
+        action: 'query',
+        prop: 'extracts|info|revisions',
+        exintro: 1,
+        explaintext: 1,
+        inprop: 'url',
+        pageids: String(pageid),
+        rvprop: 'timestamp',
+        format: 'json',
+        origin: '*'
+      }).toString();
+      const r = await fetch(url);
+      if(!r.ok) throw new Error('Error al obtener el artículo');
+      return r.json();
+    }
+
+    function addUserMessage(text){
+      const el = document.createElement('div');
+      el.className = 'msg flex gap-3 justify-end';
+      el.innerHTML = `
+        <div class="max-w-[85%] bg-emerald-600 text-white rounded-2xl p-3">${escapeHtml(text)}</div>
+        <div class="shrink-0 h-9 w-9 grid place-items-center rounded-xl bg-emerald-100 text-emerald-700">🧑</div>
+      `;
+      chat.appendChild(el); chat.scrollTop = chat.scrollHeight; saveHistory();
+    }
+
+    function addBotMessage(html){
+      const el = document.createElement('div');
+      el.className = 'msg flex gap-3';
+      el.innerHTML = `
+        <div class="shrink-0 h-9 w-9 grid place-items-center rounded-xl bg-neutral-100 dark:bg-neutral-800">🤖</div>
+        <div class="max-w-[85%] bg-neutral-100 dark:bg-neutral-800 rounded-2xl p-3">${html}</div>
+      `;
+      chat.appendChild(el); chat.scrollTop = chat.scrollHeight; saveHistory();
+    }
+
+    function addTyping(){
+      const el = document.createElement('div');
+      el.id = 'typing';
+      el.className = 'msg flex gap-3';
+      el.innerHTML = `
+        <div class="shrink-0 h-9 w-9 grid place-items-center rounded-xl bg-neutral-100 dark:bg-neutral-800">🤖</div>
+        <div class="max-w-[85%] bg-neutral-100 dark:bg-neutral-800 rounded-2xl p-3">
+          <span class="inline-flex items-center gap-1"><span class="animate-pulse">●</span><span class="animate-pulse delay-150">●</span><span class="animate-pulse delay-300">●</span></span>
+        </div>`;
+      chat.appendChild(el); chat.scrollTop = chat.scrollHeight; saveHistory();
+    }
+
+    function removeTyping(){ const t = document.getElementById('typing'); if(t){ t.remove(); saveHistory(); } }
+
+    function escapeHtml(s){ return s.replace(/[&<>\"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;','\'':'&#39;'}[c])); }
+
+    function formatExtract(str){
+      // recorta a ~900 caracteres sin cortar palabras
+      const maxLen = 900;
+      if(str.length <= maxLen) return str;
+      const cut = str.lastIndexOf(' ', maxLen);
+      return str.slice(0, cut) + '…';
+    }
+
+    async function answer(query){
+      addTyping();
+      try{
+        const search = await searchWikipedia(query);
+        const hit = search?.query?.search?.[0];
+        if(!hit){ removeTyping(); addBotMessage(`No encontré resultados claros para <em>${escapeHtml(query)}</em>. Intenta ser más específico (ej.: nombre del torneo, año, club).`); return; }
+        const page = await getPageExtract(hit.pageid);
+        const data = page.query.pages[hit.pageid];
+        const extract = data.extract || 'Sin extracto disponible.';
+        const url = data.fullurl;
+        const lastRev = (data.revisions && data.revisions[0] && data.revisions[0].timestamp) ? new Date(data.revisions[0].timestamp) : null;
+        const fetchedAt = new Date();
+
+        const html = `
+          <div class="space-y-2">
+            <div class="leading-relaxed">${formatExtract(extract)}</div>
+            <div class="text-xs text-neutral-500 dark:text-neutral-400">
+              Fuente: <a target="_blank" href="${url}">${url.replace('https://','')}</a><br/>
+              Última edición del artículo: ${ lastRev ? lastRev.toLocaleString() : 'desconocida' } · Consultado: ${fetchedAt.toLocaleString()}
+            </div>
+            <div class="flex flex-wrap gap-2 pt-1">
+              <a target="_blank" href="${url}" class="px-3 py-1 rounded-xl bg-neutral-200 dark:bg-neutral-700 hover:bg-neutral-300/70 dark:hover:bg-neutral-600/70 text-xs">Verificar en la fuente</a>
+              <button class="px-3 py-1 rounded-xl bg-neutral-200 dark:bg-neutral-700 hover:bg-neutral-300/70 dark:hover:bg-neutral-600/70 text-xs" data-improve="${encodeURIComponent(query)}">Mejora esta respuesta</button>
+              <button class="px-3 py-1 rounded-xl bg-neutral-200 dark:bg-neutral-700 hover:bg-neutral-300/70 dark:hover:bg-neutral-600/70 text-xs" data-more-like-this="${encodeURIComponent(hit.title)}">Más sobre “${escapeHtml(hit.title)}”</button>
+            </div>
+          </div>`;
+        removeTyping();
+        addBotMessage(html);
+      }catch(err){
+        console.error(err);
+        removeTyping();
+        addBotMessage('Hubo un problema al obtener la información. Revisa tu conexión o inténtalo de nuevo.');
+      }
+    }
+
+    // Interacciones de botones en mensajes del bot
+    chat.addEventListener('click', async (e)=>{
+      const btnImprove = e.target.closest('button[data-improve]');
+      const btnMore = e.target.closest('button[data-more-like-this]');
+      if(btnImprove){
+        const q = decodeURIComponent(btnImprove.dataset.improve);
+        const refined = prompt('¿Cómo te gustaría afinar la pregunta?', q + ' (detalla equipo/año/región)');
+        if(refined){ addUserMessage(refined); answer(refined); }
+      }
+      if(btnMore){
+        const title = decodeURIComponent(btnMore.dataset.moreLikeThis);
+        const q = `Más detalles sobre ${title} (fútbol)`;
+        addUserMessage(q); answer(q);
+      }
+    });
+
+    // Envío del formulario
+    form.addEventListener('submit', (e)=>{
+      e.preventDefault();
+      const q = input.value.trim();
+      if(!q) return;
+      addUserMessage(q);
+      input.value=''; input.style.height='auto';
+      answer(q);
+    });
+  </script>
+</body>
+</html>
